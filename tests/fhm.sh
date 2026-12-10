@@ -76,6 +76,11 @@ commit_count=$(git -C "$ROOT_DIR" rev-list --count HEAD)
 [[ $expected_build -eq $((commit_count + 1)) ]]
 [[ $header_line == 'Fluence Host Monitor'* ]]
 [[ $header_line == *'build '"$expected_build"* ]]
+if ! grep -qF 'Q quit' "$TEMP_DIR/output"; then
+    printf 'footer missing Q quit hint\n' >&2
+    cat "$TEMP_DIR/output" >&2
+    exit 1
+fi
 printf 'fhm header title and build passed\n'
 
 octe_header_line=$(grep -nF '[OCTE]' "$TEMP_DIR/output" | head -n 1 | cut -d: -f1)
@@ -115,16 +120,29 @@ printf 'fhm UPS under matching OCTE passed\n'
 
 core_line=$(grep -nF '[c1]' "$TEMP_DIR/output" | head -n 1 | cut -d: -f1)
 switch_line=$(grep -nF '10.204.7.134' "$TEMP_DIR/output" | head -n 1 | cut -d: -f1)
+pcs_line=$(grep -nE 'c1-core-pcs[[:space:]]' "$TEMP_DIR/output" | head -n 1 | cut -d: -f1)
 host_line=$(grep -nE 'c1n1r1e1[[:space:]]' "$TEMP_DIR/output" | head -n 1 | cut -d: -f1)
-[[ -n $core_line && -n $switch_line && -n $host_line ]]
+[[ -n $core_line && -n $switch_line && -n $pcs_line && -n $host_line ]]
 ((core_line < switch_line))
-((switch_line < host_line))
+((switch_line < pcs_line))
+((pcs_line < host_line))
+if ! grep -qE 'c1-core-pcs[[:space:]].*10\.101\.8\.151' "$TEMP_DIR/output"; then
+    printf 'core PCS missing or wrong address\n' >&2
+    cat "$TEMP_DIR/output" >&2
+    exit 1
+fi
+pcs_row=$(sed -n "${pcs_line}p" "$TEMP_DIR/output")
+switch_row=$(sed -n "${switch_line}p" "$TEMP_DIR/output")
+pcs_indent=${pcs_row%%[! ]*}
+switch_indent=${switch_row%%[! ]*}
+((${#pcs_indent} == ${#switch_indent}))
 if grep -qF 'aa:bb:cc:dd:ee:ff' "$TEMP_DIR/output"; then
     printf 'MAC shown without -m\n' >&2
     cat "$TEMP_DIR/output" >&2
     exit 1
 fi
 printf 'fhm core switch passed\n'
+printf 'fhm core pcs passed\n'
 
 e1sw_line=$(grep -nE 'c1n1r1e1sw[[:space:]]' "$TEMP_DIR/output" | head -n 1 | cut -d: -f1)
 e1_line=$(grep -nE 'c1n1r1e1[[:space:]]' "$TEMP_DIR/output" | head -n 1 | cut -d: -f1)
@@ -230,7 +248,7 @@ assert_first_grid_line_has_no_hosts() {
         cat "$output" >&2
         exit 1
     fi
-    if [[ $first_grid_line == *octe002* || $first_grid_line == *A_OCTE* || $first_grid_line == *c[0-9]n* || $first_grid_line == *-core-switch* ]]; then
+    if [[ $first_grid_line == *octe002* || $first_grid_line == *A_OCTE* || $first_grid_line == *c[0-9]n* || $first_grid_line == *-core-switch* || $first_grid_line == *-core-pcs* ]]; then
         printf '%s first grid line included a host name: %s\n' "$label" "$first_grid_line" >&2
         cat "$output" >&2
         exit 1
@@ -303,7 +321,7 @@ if ! grep -qF '[c1]' "$TEMP_DIR/span.out" || ! grep -qE 'c1n1r1e1[[:space:]]' "$
     exit 1
 fi
 if grep -qF '[c2]' "$TEMP_DIR/span.out" || grep -qF 'c2-core-switch' "$TEMP_DIR/span.out" ||
-    grep -qE 'c2n1r1e1[[:space:]]' "$TEMP_DIR/span.out"; then
+    grep -qF 'c2-core-pcs' "$TEMP_DIR/span.out" || grep -qE 'c2n1r1e1[[:space:]]' "$TEMP_DIR/span.out"; then
     printf 'page 1 leaked the next core onto the bottom of the columns\n' >&2
     cat "$TEMP_DIR/span.out" >&2
     exit 1
@@ -326,7 +344,8 @@ kill "$MONITOR_PID" 2>/dev/null || true
 wait "$MONITOR_PID" 2>/dev/null || true
 MONITOR_PID=''
 
-if ! grep -qF '[c2]' "$TEMP_DIR/span2.out" || ! grep -qF 'c2-core-switch' "$TEMP_DIR/span2.out"; then
+if ! grep -qF '[c2]' "$TEMP_DIR/span2.out" || ! grep -qF 'c2-core-switch' "$TEMP_DIR/span2.out" ||
+    ! grep -qE 'c2-core-pcs[[:space:]].*10\.102\.8\.151' "$TEMP_DIR/span2.out"; then
     cat "$TEMP_DIR/span2.out" >&2
     exit 1
 fi
@@ -415,6 +434,7 @@ done
 
 if ! grep -qF '[c1]' "$TEMP_DIR/collapse-down.out" ||
     ! grep -qF '10.204.7.134' "$TEMP_DIR/collapse-down.out" ||
+    ! grep -qE 'c1-core-pcs[[:space:]].*10\.101\.8\.151' "$TEMP_DIR/collapse-down.out" ||
     ! grep -qE 'c2n1r1e1[[:space:]]' "$TEMP_DIR/collapse-down.out" ||
     ! grep -qF 'A_OCTE001' "$TEMP_DIR/collapse-down.out"; then
     cat "$TEMP_DIR/collapse-down.out" >&2
@@ -473,7 +493,7 @@ if [[ $first_body_line != *c1-core-switch* ]]; then
     cat "$TEMP_DIR/fill.out" >&2
     exit 1
 fi
-if [[ $first_body_line != *c1n1r1e6* ]]; then
+if [[ $first_body_line != *c1n1r1e5* ]]; then
     printf 'column was not filled before adding another column: %s\n' "$first_body_line" >&2
     cat "$TEMP_DIR/fill.out" >&2
     exit 1

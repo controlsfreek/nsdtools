@@ -8,7 +8,7 @@ TIMEOUT=1
 DHCPD_CONFIG='/etc/dhcp/dhcpd.conf'
 CONFIG_GLOB='/etc/dhcp/ansible*.conf'
 TITLE='Fluence Host Monitor'
-BUILD=12
+BUILD=13
 show_mac=0
 collapse_down_cores=0
 
@@ -274,9 +274,11 @@ done
 previous_core=''
 core_position=0
 declare -A core_switch_index=()
+declare -A core_pcs_index=()
 for index in "${display_order[@]}"; do
     [[ ${host_names[index]} =~ c([0-9]+)n([0-9]+)r([0-9]+)(e([0-9]+))? ]] || continue
     core="c${BASH_REMATCH[1]}"
+    core_number=${BASH_REMATCH[1]}
     if [[ $core != "$previous_core" ]]; then
         previous_core=$core
         core_position=$((core_position + 1))
@@ -286,6 +288,10 @@ for index in "${display_order[@]}"; do
             host_macs+=('-')
             core_switch_index[$core]=$((${#host_names[@]} - 1))
         fi
+        host_names+=("${core}-core-pcs")
+        host_addresses+=("10.$((100 + 10#$core_number)).8.151")
+        host_macs+=('-')
+        core_pcs_index[$core]=$((${#host_names[@]} - 1))
     fi
 done
 
@@ -360,6 +366,12 @@ for index in "${display_order[@]}"; do
                 display_types+=('host')
                 display_labels+=('')
                 display_host_indexes+=("${core_switch_index[$core]}")
+                display_indents+=('1')
+            fi
+            if [[ -n ${core_pcs_index[$core]+x} ]]; then
+                display_types+=('host')
+                display_labels+=('')
+                display_host_indexes+=("${core_pcs_index[$core]}")
                 display_indents+=('1')
             fi
         fi
@@ -438,7 +450,10 @@ apply_core_collapse() {
         if ((collapse_down_cores)) && [[ -n $current_core && -n ${collapsed_cores[$current_core]:-} ]]; then
             if [[ ${full_types[i]} == header && ${full_indents[i]} == 0 ]]; then
                 true
-            elif [[ ${full_types[i]} == host && ${host_names[${full_host_indexes[i]}]} == "$current_core-core-switch" ]]; then
+            elif [[ ${full_types[i]} == host && (
+                ${host_names[${full_host_indexes[i]}]} == "$current_core-core-switch" ||
+                ${host_names[${full_host_indexes[i]}]} == "$current_core-core-pcs"
+            ) ]]; then
                 true
             else
                 continue
@@ -464,6 +479,9 @@ wait_for_refresh_or_navigation() {
     fi
 
     case "$key" in
+        q|Q)
+            exit 0
+            ;;
         m|M)
             show_mac=$((1 - show_mac))
             skip_ping=1
@@ -758,7 +776,7 @@ while true; do
         printf '\n'
     done
 
-    printf -v footer 'Refresh: %ss | Hosts: %d | Page: %d/%d | Left/Right: page | M: MAC | C: collapse | Ctrl-C: stop' \
+    printf -v footer 'Refresh: %ss | Hosts: %d | Page: %d/%d | L/R page | M MAC | C collapse | Q quit' \
         "$INTERVAL" "${#host_names[@]}" "$((current_page + 1))" "$page_count"
     printf '\n%.*s' "$layout_width" "$footer"
     if ((interactive_output)); then
