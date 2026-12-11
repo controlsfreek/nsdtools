@@ -1,0 +1,23 @@
+{
+  "schemaMetaData": {
+    "schemaVersion": "0.1.0",
+    "schemaIdentifier": "ControlsTemplate",
+    "fileType": "data",
+    "readOnly": true
+  },
+  "data": {
+    "ControlsResources": [
+      {
+        "CanonicalResourceName": "Core_hb",
+        "ResourceInfo": {
+          "CanonicalResourceName": "Core_hb"
+        }
+      },
+      {
+        "ResourceInfo": {
+          "CanonicalResourceName": "Core.Spare"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "schemaMetaData": {
+    "schemaIdentifier": "ControlsInput"
+  },
+  "data": {
+    "ControlsResources": [
+      {
+        "CanonicalResourceName": "ControlsInput.Should.Not.Appear"
+      }
+    ]
+  }
+}

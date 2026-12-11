@@ -8,7 +8,7 @@ TIMEOUT=1
 DHCPD_CONFIG='/etc/dhcp/dhcpd.conf'
 CONFIG_GLOB='/etc/dhcp/ansible*.conf'
 TITLE='Fluence Host Monitor'
-BUILD=14
+BUILD=15
 show_mac=0
 collapse_down_cores=0
 
