@@ -1,0 +1,18 @@
+{
+  "schemaMetaData": {
+    "schemaVersion": "1.0.0",
+    "schemaIdentifier": "DeviceTemplate",
+    "fileType": "data",
+    "readOnly": true
+  },
+  "data": {
+    "DeviceResources": [
+      {
+        "ResourceInfo": {
+          "CanonicalResourceName": "Athos.CoreHeartbeat",
+          "Name": "CoreHeartbeat"
+        }
+      }
+    ]
+  }
+}

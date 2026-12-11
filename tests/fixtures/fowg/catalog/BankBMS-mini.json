@@ -1,0 +1,15 @@
+{
+  "SchemaIdentifier": "DeviceTemplate",
+  "data": {
+    "DeviceResources": [
+      {
+        "ResourceInfo": {
+          "CanonicalResourcename": "BankBMS.SOC"
+        }
+      },
+      {
+        "CanonicalResourceName": "BankBMS.SOH"
+      }
+    ]
+  }
+}

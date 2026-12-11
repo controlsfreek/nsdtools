@@ -5,3 +5,4 @@ __pycache__/
 *.egg-info/
 .m10-hmi.env
 var/
+tmp-opcua-sample/

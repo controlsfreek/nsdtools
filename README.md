@@ -57,6 +57,30 @@ bash tests/enclosure_mfr_collect.sh
 python3 -m pytest tests/python -q
 ```
 
+## fowg (Fluence OPC Generator)
+
+`bin/fowg` is a self-contained bash script that builds `$HOME/OPCUAwhitelist.json` from Fluence DeviceTemplate catalog JSON.
+
+It scans `/opt/fluence/docker-compose/configuration_generator/generated_new/flnc*/downloads/device_catalog`. For each `.json` file whose `SchemaIdentifier` / `schemaIdentifier` is `DeviceTemplate`, the DeviceTemplate name is the filename without `.json`, trailing version (`1.0.0` / `1_0_0`), and protocol (`Modbus`, `ModbusTCP`, `MQTT`, …). Each Device Resource contributes its `CanonicalResourceName`. The output is a `SiteOPCUAConfigurations` document with a flat `OPCUAWhitelist` of `{templateName, canonicalResourceName}` pairs, matching `sample-siteOPCUAConfiguration` under `/opt/fluence/docker-compose/device_catalog/catalog/v0.1.0/SiteOPCUAConfigurations/` when that sample is present (math-operation sections from the sample are kept).
+
+- **Local (on the OCTE):** `./bin/fowg`
+- **Read-only SSH:** `--host` prompts on a TTY for username (if omitted) and password. The password is not stored, not logged, and cannot be passed as a flag.
+- **Offline:** `--from-dir` skips SSH (used by tests).
+
+```bash
+./bin/fowg
+./bin/fowg --host 10.204.31.4 --user tlivingston.admin
+./bin/fowg --from-dir tests/fixtures/fowg/catalog \
+  --sample tests/fixtures/fowg/sample --out /tmp/OPCUAwhitelist.json
+```
+
+Requires `bash`, `awk`, `grep`, and `sed` (no Python). SSH mode also needs `ssh`, `sshpass`, and `tar`. Type the password in your own terminal; do not put it in chat, argv, or files.
+
+```bash
+bash tests/fowg.sh
+```
+
+
 ## fos-tui
 
 `bin/fos-tui` is a **read-only** terminal HMI for Fluence OS Sparkplug B traffic. Pure bash (no Python, no `paho-mqtt`). MQTT 3.1.1 over `/dev/tcp`, subscribe-only (no PUBLISH, no last will, no `NCMD`/`DCMD`, no primary host).

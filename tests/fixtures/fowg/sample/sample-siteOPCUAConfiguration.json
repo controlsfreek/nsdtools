@@ -1,0 +1,37 @@
+{
+  "schemaMetaData": {
+    "schemaVersion": "0.1.0",
+    "schemaIdentifier": "SiteOPCUAConfigurations",
+    "fileType": "data",
+    "readOnly": true
+  },
+  "data": {
+    "SiteOPCUAConfigInfo": {
+      "SiteName": "sample-siteOPCUAConfiguration",
+      "Version": "1.0.0"
+    },
+    "OPCUAWhitelist": [
+      {
+        "templateName": "ExampleTemplate",
+        "canonicalResourceName": "Example.Resource"
+      }
+    ],
+    "MathOperationOutputs": [
+      {
+        "MathOperID": "1",
+        "MathOper": "SUBTRACTION",
+        "Output_DataType": "INT16",
+        "Output_NodeID": "A_C001_E001/calculated/subnet_measurement_diff"
+      }
+    ],
+    "MathOperationInputs": [
+      {
+        "MathOperIDRef": "1",
+        "Type": "OPC-UA-Tag",
+        "NodeID": "A_C001_E001/subnet_01/measurement_a",
+        "DataType": "INT16",
+        "Value": ""
+      }
+    ]
+  }
+}

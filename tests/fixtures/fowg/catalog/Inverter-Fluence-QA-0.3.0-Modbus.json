@@ -1,0 +1,30 @@
+{
+  "schemaMetaData": {
+    "schemaVersion": "0.3.0",
+    "schemaIdentifier": "DeviceTemplate",
+    "fileType": "data",
+    "readOnly": true
+  },
+  "data": {
+    "DeviceResources": [
+      {
+        "ResourceInfo": {
+          "CanonicalResourceName": "Inverter.ActivePower",
+          "Name": "ActivePower"
+        }
+      },
+      {
+        "ResourceInfo": {
+          "CanonicalResourceName": "Inverter.ReactivePower",
+          "Name": "ReactivePower"
+        }
+      },
+      {
+        "ResourceInfo": {
+          "CanonicalResourceName": "Inverter.ActivePower",
+          "Name": "ActivePowerDup"
+        }
+      }
+    ]
+  }
+}

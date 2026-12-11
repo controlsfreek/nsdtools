@@ -1,0 +1,14 @@
+{
+  "schemaMetaData": {
+    "schemaIdentifier": "SiteConfiguration"
+  },
+  "data": {
+    "DeviceResources": [
+      {
+        "ResourceInfo": {
+          "CanonicalResourceName": "Should.Not.Appear"
+        }
+      }
+    ]
+  }
+}
