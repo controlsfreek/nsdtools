@@ -29,7 +29,7 @@ usage() {
   cat <<EOF
 Usage: ${PROG} [--host HOST] [--from-dir DIR] [--sample PATH] [--out FILE]
 
-fowg (Fluence OPC Whitelist Generator) inspects DeviceTemplate and ControlsTemplate
+fowg (Fluence OPC Generator; OPC Whitelist Generator) inspects DeviceTemplate and ControlsTemplate
 JSON under:
   ${DEFAULT_CATALOG_GLOB}
 
@@ -328,6 +328,7 @@ collect_whitelist_pairs() {
   printf '[\n' >"$pairs_file"
   while IFS= read -r file; do
     [[ -f $file ]] || continue
+    printf '%s: processing %s\n' "$PROG" "$(basename "$file")"
     is_catalog_template_file "$file" || continue
     name="$(template_name_from_path "$file")"
     while IFS= read -r resource; do
@@ -397,6 +398,7 @@ build_fowg_whitelist() {
   fi
   mkdir -p "$(dirname "$dest")"
   if [[ -n $sample_file && -f $sample_file ]]; then
+    printf '%s: processing %s\n' "$PROG" "$(basename "$sample_file")"
     if json_replace_array "$sample_file" "OPCUAWhitelist" "$pairs_file" >"$dest"; then
       set_read_only_false "$dest"
       rm -f "$pairs_file" "$pairs_file.seen"
