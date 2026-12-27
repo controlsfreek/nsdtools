@@ -8,9 +8,24 @@ TIMEOUT=1
 DHCPD_CONFIG='/etc/dhcp/dhcpd.conf'
 CONFIG_GLOB='/etc/dhcp/ansible*.conf'
 TITLE='Fluence Host Monitor'
-BUILD=17
+BUILD=18
 show_mac=0
 collapse_down_cores=0
+show_notes=0
+# --- fhm revision notes ---
+# 18	Show fhm-only revision notes with R.
+# 17	Redraw fhm immediately when a hotkey is pressed.
+# 13	Add fhm core PCS hosts and Q to quit.
+# 12	Fill fhm columns to height before adding another.
+# 11	Add fhm option to collapse cores whose core switch is down.
+# 10	Group UPS hosts under matching OCTE in fhm.
+# 9	Keep fhm first grid line as section header only.
+# 8	Start fhm later pages at core headers.
+# 7	Add optional MAC display to fhm
+# 6	Document and test fhm missing DHCP config exit.
+# 5	Add core switches to fhm
+# 4	Rename host-monitor.sh to fhm and add pending tooling updates
+# --- end fhm revision notes ---
 
 usage() {
     cat <<'EOF'
@@ -499,6 +514,64 @@ apply_core_collapse() {
     done
 }
 
+load_revision_notes() {
+    local line='' in_notes=0 note=''
+    revision_notes=()
+    while IFS= read -r line || [[ -n $line ]]; do
+        line=${line%$'\r'}
+        if [[ $line == '# --- fhm revision notes ---' ]]; then
+            in_notes=1
+            continue
+        fi
+        if [[ $line == '# --- end fhm revision notes ---' ]]; then
+            break
+        fi
+        ((in_notes)) || continue
+        [[ $line == '# '* ]] || continue
+        note=${line#'# '}
+        [[ -n $note ]] && revision_notes+=("$note")
+    done <"${BASH_SOURCE[0]}"
+}
+
+draw_revision_notes() {
+    local notes_page_size page_count_local start index line build subject text
+
+    if ((interactive_output)); then
+        printf '\033[1;36m%-*.*s\033[0m\n' "$layout_width" "$layout_width" 'Revision notes'
+    else
+        printf '%-*.*s\n' "$layout_width" "$layout_width" 'Revision notes'
+    fi
+
+    notes_page_size=$grid_rows
+    if ((notes_page_size > 1)); then
+        notes_page_size=$((grid_rows - 1))
+    fi
+    ((notes_page_size > 0)) || notes_page_size=1
+    if ((${#revision_notes[@]} == 0)); then
+        page_count=1
+        ((current_page < page_count)) || current_page=0
+        printf '%-*.*s\n' "$layout_width" "$layout_width" '(no revision notes)'
+        return
+    fi
+
+    page_count_local=$(((${#revision_notes[@]} + notes_page_size - 1) / notes_page_size))
+    ((page_count_local > 0)) || page_count_local=1
+    page_count=$page_count_local
+    ((current_page < page_count)) || current_page=0
+    start=$((current_page * notes_page_size))
+    for ((index = start; index < start + notes_page_size && index < ${#revision_notes[@]}; index++)); do
+        line=${revision_notes[index]}
+        build=${line%%$'\t'*}
+        subject=${line#*$'\t'}
+        if [[ $subject == "$line" ]]; then
+            text=$line
+        else
+            text="build ${build}  ${subject}"
+        fi
+        printf '%-*.*s\n' "$layout_width" "$layout_width" "$text"
+    done
+}
+
 # Apply one key. Returns 0 when the screen should redraw immediately.
 apply_hotkey() {
     local key=$1 sequence=''
@@ -513,6 +586,11 @@ apply_hotkey() {
             ;;
         c|C)
             collapse_down_cores=$((1 - collapse_down_cores))
+            return 0
+            ;;
+        r|R)
+            show_notes=$((1 - show_notes))
+            current_page=0
             return 0
             ;;
         $'\e')
@@ -653,6 +731,9 @@ if ((interactive_output)) && [[ -t 0 ]]; then
     [[ -n $saved_stty ]] && stty -echo -icanon min 1 time 0 2>/dev/null || true
 fi
 
+declare -a revision_notes=()
+load_revision_notes
+
 current_page=0
 if [[ ${FHM_TEST_PAGE:-} =~ ^[1-9][0-9]*$ ]]; then
     current_page=$((FHM_TEST_PAGE - 1))
@@ -789,6 +870,20 @@ while true; do
         "$TITLE" "$BUILD" -1 "$up_percent" "$up_count" "$host_total"
     printf '%.*s\n\n' "$layout_width" "$heading"
 
+    if ((show_notes)); then
+        draw_revision_notes
+        printf -v footer 'Revision notes | Page: %d/%d | L/R page | R monitor | Q quit' \
+            "$((current_page + 1))" "$page_count"
+        printf '\n%.*s' "$layout_width" "$footer"
+        if ((interactive_output)); then
+            printf '\033[J'
+        else
+            printf '\n'
+        fi
+        wait_for_refresh_or_navigation
+        continue
+    fi
+
     if [[ -n $section_header ]]; then
         if ((interactive_output)); then
             printf '\033[1;36m%-*.*s\033[0m\n' "$layout_width" "$layout_width" "$section_header"
@@ -843,7 +938,7 @@ while true; do
         printf '\n'
     done
 
-    printf -v footer 'Refresh: %ss | Hosts: %d | Page: %d/%d | L/R page | M MAC | C collapse | Q quit' \
+    printf -v footer 'Refresh: %ss | Hosts: %d | Page: %d/%d | L/R | M MAC | C fold | R notes | Q quit' \
         "$INTERVAL" "${#host_names[@]}" "$((current_page + 1))" "$page_count"
     printf '\n%.*s' "$layout_width" "$footer"
     if ((interactive_output)); then

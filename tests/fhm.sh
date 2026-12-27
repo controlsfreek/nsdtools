@@ -81,6 +81,11 @@ if ! grep -qF 'Q quit' "$TEMP_DIR/output"; then
     cat "$TEMP_DIR/output" >&2
     exit 1
 fi
+if ! grep -qF 'R notes' "$TEMP_DIR/output"; then
+    printf 'footer missing R notes hint\n' >&2
+    cat "$TEMP_DIR/output" >&2
+    exit 1
+fi
 printf 'fhm header title and build passed\n'
 
 octe_header_line=$(grep -nF '[OCTE]' "$TEMP_DIR/output" | head -n 1 | cut -d: -f1)
@@ -571,4 +576,152 @@ finally:
     os.waitpid(pid, 0)
 PY
     printf 'fhm hotkey refresh passed\n'
+fi
+
+cp "$ROOT_DIR/bin/fhm" "$TEMP_DIR/fhm-notes"
+note_build=$(sed -n 's/^BUILD=\([0-9][0-9]*\)$/\1/p' "$TEMP_DIR/fhm-notes" | head -n 1)
+"$ROOT_DIR/lib/bash/stamp_fhm_revision.sh" "$TEMP_DIR/fhm-notes" "Added a test revision note" >/dev/null
+"$ROOT_DIR/lib/bash/stamp_fhm_revision.sh" "$TEMP_DIR/fhm-notes" "Added a test revision note" >/dev/null
+note_count=$(grep -cF "# ${note_build}	Added a test revision note" "$TEMP_DIR/fhm-notes")
+[[ $note_count -eq 1 ]]
+first_note=$(awk '/^# --- fhm revision notes ---$/ { found=1; next } /^# --- end fhm revision notes ---$/ { exit } found && /^# / { print; exit }' "$TEMP_DIR/fhm-notes")
+[[ $first_note == "# ${note_build}	Added a test revision note" ]]
+"$ROOT_DIR/lib/bash/stamp_fhm_revision.sh" "$TEMP_DIR/fhm-notes" "Replaced the test revision note" >/dev/null
+if grep -qF "# ${note_build}	Added a test revision note" "$TEMP_DIR/fhm-notes"; then
+    printf 'revision note for the current build was duplicated\n' >&2
+    exit 1
+fi
+first_note=$(awk '/^# --- fhm revision notes ---$/ { found=1; next } /^# --- end fhm revision notes ---$/ { exit } found && /^# / { print; exit }' "$TEMP_DIR/fhm-notes")
+[[ $first_note == "# ${note_build}	Replaced the test revision note" ]]
+printf 'fhm revision note stamp passed\n'
+
+notes_block=$(awk '/^# --- fhm revision notes ---$/ { found=1; next } /^# --- end fhm revision notes ---$/ { exit } found { print }' "$ROOT_DIR/bin/fhm")
+if grep -qE 'fowg|Initial commit|EPC M10' <<<"$notes_block"; then
+    printf 'revision notes include a non-fhm commit\n' >&2
+    printf '%s\n' "$notes_block" >&2
+    exit 1
+fi
+grep -qF 'Redraw fhm immediately when a hotkey is pressed.' <<<"$notes_block"
+grep -qF 'Add core switches to fhm' <<<"$notes_block"
+printf 'fhm revision notes are fhm-only passed\n'
+
+printf -- '-BUILD=1\n+BUILD=2\n' >"$TEMP_DIR/build-only.diff"
+if "$ROOT_DIR/lib/bash/stamp_fhm_revision.sh" --relevant \
+    'Show JSON files processed by fowg' "$TEMP_DIR/build-only.diff" bin/fhm bin/fowg; then
+    printf 'unrelated commit was treated as an fhm revision\n' >&2
+    exit 1
+fi
+printf -- '-    old\n+    skip_ping=1\n' >"$TEMP_DIR/fhm-code.diff"
+"$ROOT_DIR/lib/bash/stamp_fhm_revision.sh" --relevant \
+    'Fix paging' "$TEMP_DIR/fhm-code.diff" bin/fhm
+"$ROOT_DIR/lib/bash/stamp_fhm_revision.sh" --relevant \
+    'Adjust the monitor tests' /dev/null tests/fhm.sh
+if "$ROOT_DIR/lib/bash/stamp_fhm_revision.sh" --relevant \
+    'Adjust the generator' /dev/null bin/fowg tests/fowg.sh; then
+    printf 'fowg-only commit was treated as an fhm revision\n' >&2
+    exit 1
+fi
+printf 'fhm revision relevance passed\n'
+
+note_repo=$TEMP_DIR/note-repo
+mkdir -p "$note_repo/bin" "$note_repo/lib/bash" "$note_repo/.githooks"
+cat >"$note_repo/bin/fhm" <<'EOF'
+#!/usr/bin/env bash
+BUILD=0
+# --- fhm revision notes ---
+# --- end fhm revision notes ---
+EOF
+cp "$ROOT_DIR/lib/bash/stamp_fhm_build.sh" "$ROOT_DIR/lib/bash/stamp_fhm_revision.sh" \
+    "$note_repo/lib/bash/"
+cp "$ROOT_DIR/.githooks/pre-commit" "$ROOT_DIR/.githooks/commit-msg" \
+    "$ROOT_DIR/.githooks/post-commit" "$note_repo/.githooks/"
+chmod +x "$note_repo/.githooks/"*
+git -C "$note_repo" init -q
+git -C "$note_repo" config user.email 'fhm-test@example.com'
+git -C "$note_repo" config user.name 'fhm test'
+git -C "$note_repo" config core.hooksPath .githooks
+git -C "$note_repo" add bin/fhm lib/bash .githooks
+git -C "$note_repo" commit -q --no-verify -m "Initial fhm snapshot"
+printf '\n# host grid\n' >>"$note_repo/bin/fhm"
+git -C "$note_repo" add bin/fhm
+git -C "$note_repo" commit -q -m "Show fhm test note."
+if ! git -C "$note_repo" show HEAD:bin/fhm | grep -qF 'Show fhm test note.'; then
+    printf 'revision note was not part of the commit\n' >&2
+    git -C "$note_repo" show HEAD:bin/fhm >&2
+    git -C "$note_repo" status --short >&2
+    exit 1
+fi
+if ! git -C "$note_repo" diff --cached --quiet; then
+    printf 'revision note was left staged after commit\n' >&2
+    git -C "$note_repo" status --short >&2
+    exit 1
+fi
+printf 'other\n' >"$note_repo/other.txt"
+git -C "$note_repo" add other.txt
+git -C "$note_repo" commit -q -m "Adjust the generator"
+if git -C "$note_repo" show HEAD:bin/fhm | grep -qF 'Adjust the generator'; then
+    printf 'unrelated commit recorded an fhm revision note\n' >&2
+    exit 1
+fi
+printf 'fhm revision note lands in the commit passed\n'
+
+if ! python3 -c 'import pty, select' >/dev/null 2>&1; then
+    printf 'fhm revision notes key skipped (no pty)\n'
+else
+    PATH="$TEMP_DIR/bin:$PATH" \
+        TERM=xterm \
+        FHM_TEST_ROWS=24 \
+        FHM_TEST_COLS=100 \
+        python3 - "$ROOT_DIR" "$TEMP_DIR/dhcp.conf" <<'PY'
+import os
+import pty
+import select
+import signal
+import sys
+import time
+
+root, config = sys.argv[1], sys.argv[2]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(os.path.join(root, "bin", "fhm"), ["fhm", "-i", "30", "-g", config])
+
+sent_at = None
+buf = b""
+deadline = time.time() + 8
+try:
+    while time.time() < deadline:
+        ready, _, _ = select.select([fd], [], [], 0.1)
+        if not ready:
+            continue
+        try:
+            chunk = os.read(fd, 8192)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        if sent_at is None:
+            if b"R notes" in buf and b"A_OCTE001" in buf:
+                os.write(fd, b"r")
+                sent_at = time.time()
+                buf = b""
+            continue
+        if b"Revision notes" in buf and b"Redraw fhm immediately when a hotkey is pressed." in buf:
+            elapsed = time.time() - sent_at
+            if elapsed > 1.5:
+                sys.stderr.write("revision notes waited %.2fs\n" % elapsed)
+                sys.exit(1)
+            sys.exit(0)
+    sys.stderr.write("timed out waiting for revision notes\n")
+    sys.stderr.buffer.write(buf[-2000:])
+    sys.stderr.write("\n")
+    sys.exit(1)
+finally:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+    os.waitpid(pid, 0)
+PY
+    printf 'fhm revision notes key passed\n'
 fi

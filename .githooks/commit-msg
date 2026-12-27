@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Prepend this commit's subject to the fhm revision notes.
+set -euo pipefail
+
+root=$(git rev-parse --show-toplevel)
+message_file=$1
+subject=''
+while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
+    [[ -z $line || $line == \#* ]] && continue
+    subject=$line
+    break
+done <"$message_file"
+
+[[ -n $subject ]] || exit 0
+
+diff_file=$(mktemp)
+trap 'rm -f -- "$diff_file"' EXIT
+git diff --cached --unified=0 -- bin/fhm >"$diff_file" || true
+staged_names=()
+while IFS= read -r path; do
+    [[ -n $path ]] && staged_names+=("$path")
+done < <(git diff --cached --name-only)
+
+if "$root/lib/bash/stamp_fhm_revision.sh" --relevant "$subject" "$diff_file" ${staged_names[@]+"${staged_names[@]}"}; then
+    "$root/lib/bash/stamp_fhm_revision.sh" "$root/bin/fhm" "$subject" >/dev/null
+    git add -- "$root/bin/fhm"
+fi
