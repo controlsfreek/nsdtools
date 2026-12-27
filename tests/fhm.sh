@@ -504,3 +504,71 @@ if [[ $first_body_line == *c1n1r1e4* ]]; then
     exit 1
 fi
 printf 'fhm fills columns before adding more passed\n'
+
+if ! python3 -c 'import pty, select' >/dev/null 2>&1; then
+    printf 'fhm hotkey refresh skipped (no pty)\n'
+else
+    mkdir -p "$TEMP_DIR/hotkey-bin"
+    cat >"$TEMP_DIR/hotkey-bin/ping" <<'EOF'
+#!/usr/bin/env bash
+sleep 3
+printf '64 bytes time=1.0 ms\n'
+EOF
+    chmod +x "$TEMP_DIR/hotkey-bin/ping"
+    PATH="$TEMP_DIR/hotkey-bin:$TEMP_DIR/bin:$PATH" \
+        TERM=xterm \
+        FHM_TEST_ROWS=12 \
+        FHM_TEST_COLS=140 \
+        python3 - "$ROOT_DIR" "$TEMP_DIR/pages.conf" <<'PY'
+import os
+import pty
+import select
+import signal
+import sys
+import time
+
+root, config = sys.argv[1], sys.argv[2]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(os.path.join(root, "bin", "fhm"), ["fhm", "-i", "30", "-t", "1", "-g", config])
+
+sent_at = None
+buf = b""
+deadline = time.time() + 12
+try:
+    while time.time() < deadline:
+        ready, _, _ = select.select([fd], [], [], 0.1)
+        if not ready:
+            continue
+        try:
+            chunk = os.read(fd, 8192)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        if sent_at is None:
+            if b"c1n1r1e1" in buf and b"c2n1r1e1" not in buf and b"Page:" in buf:
+                os.write(fd, b"\x1b[C")
+                sent_at = time.time()
+                buf = b""
+            continue
+        if b"c2n1r1e1" in buf:
+            elapsed = time.time() - sent_at
+            if elapsed > 1.5:
+                sys.stderr.write("hotkey page refresh waited %.2fs\n" % elapsed)
+                sys.exit(1)
+            sys.exit(0)
+    sys.stderr.write("timed out waiting for hotkey refresh\n")
+    sys.stderr.buffer.write(buf[-2000:])
+    sys.stderr.write("\n")
+    sys.exit(1)
+finally:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+    os.waitpid(pid, 0)
+PY
+    printf 'fhm hotkey refresh passed\n'
+fi

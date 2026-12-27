@@ -8,7 +8,7 @@ TIMEOUT=1
 DHCPD_CONFIG='/etc/dhcp/dhcpd.conf'
 CONFIG_GLOB='/etc/dhcp/ansible*.conf'
 TITLE='Fluence Host Monitor'
-BUILD=16
+BUILD=17
 show_mac=0
 collapse_down_cores=0
 
@@ -297,6 +297,7 @@ done
 
 result_dir=$(mktemp -d)
 interactive_output=0
+saved_stty=''
 declare -a ping_pids=()
 pings_in_flight=0
 cleanup() {
@@ -305,6 +306,9 @@ cleanup() {
         wait 2>/dev/null || true
     fi
     rm -rf -- "$result_dir"
+    if [[ -n $saved_stty ]]; then
+        stty "$saved_stty" 2>/dev/null || true
+    fi
     if ((interactive_output)); then
         printf '\033[?25h\033[?1049l'
     fi
@@ -323,9 +327,38 @@ start_pings() {
     pings_in_flight=1
 }
 
+ping_still_running() {
+    local pid=$1 state
+    [[ -r /proc/$pid/status ]] || return 1
+    state=$(awk '/^State:/ { print $2; exit }' "/proc/$pid/status" 2>/dev/null || true)
+    [[ $state == R || $state == S || $state == D || $state == T ]]
+}
+
 collect_pings() {
-    local index output latency
+    local index output latency key='' have_results=1 running=0
     ((pings_in_flight)) || return 0
+    # A hotkey should repaint the last results immediately, even if this
+    # refresh's pings have not finished. The first pass has nothing to show yet.
+    for index in "${!host_names[@]}"; do
+        [[ -f $result_dir/$index ]] || have_results=0
+    done
+    if ((have_results && interactive_output)) && [[ -t 0 && -r /proc/$$/stat ]]; then
+        while true; do
+            running=0
+            for index in "${!ping_pids[@]}"; do
+                if ping_still_running "${ping_pids[index]}"; then
+                    running=1
+                    break
+                fi
+            done
+            ((running)) || break
+            key=''
+            if IFS= read -rsn1 -t 0.05 key && [[ -n $key ]] && apply_hotkey "$key"; then
+                skip_ping=1
+                return 0
+            fi
+        done
+    fi
     for index in "${!ping_pids[@]}"; do
         if wait "${ping_pids[index]}"; then
             output=$(<"$result_dir/$index.raw")
@@ -466,17 +499,9 @@ apply_core_collapse() {
     done
 }
 
-wait_for_refresh_or_navigation() {
-    local key='' sequence=''
-
-    if ((!interactive_output)) || [[ ! -t 0 ]]; then
-        sleep "$INTERVAL"
-        return
-    fi
-
-    if ! IFS= read -rsn1 -t "$INTERVAL" key; then
-        return
-    fi
+# Apply one key. Returns 0 when the screen should redraw immediately.
+apply_hotkey() {
+    local key=$1 sequence=''
 
     case "$key" in
         q|Q)
@@ -484,28 +509,66 @@ wait_for_refresh_or_navigation() {
             ;;
         m|M)
             show_mac=$((1 - show_mac))
-            skip_ping=1
+            return 0
             ;;
         c|C)
             collapse_down_cores=$((1 - collapse_down_cores))
-            skip_ping=1
+            return 0
             ;;
         $'\e')
             IFS= read -rsn2 -t 0.1 sequence || true
             case "$sequence" in
-                '[C')
+                '[C'|'OC')
                     if ((current_page + 1 < page_count)); then
                         current_page=$((current_page + 1))
                     fi
+                    return 0
                     ;;
-                '[D')
+                '[D'|'OD')
                     if ((current_page > 0)); then
                         current_page=$((current_page - 1))
                     fi
+                    return 0
                     ;;
             esac
+            return 1
+            ;;
+        *)
+            return 1
             ;;
     esac
+}
+
+# Hotkeys repaint now. Do not hold the key until INTERVAL elapses, and do not
+# start another ping round before that repaint.
+wait_for_refresh_or_navigation() {
+    local key=''
+    local step=0.05
+    local polls=1
+    local poll=0
+
+    if ((!interactive_output)) || [[ ! -t 0 ]]; then
+        sleep "$INTERVAL"
+        return
+    fi
+
+    if awk -v interval="$INTERVAL" -v step="$step" 'BEGIN { exit !(interval > 0 && interval < step) }'; then
+        step=$INTERVAL
+    else
+        polls=$(awk -v interval="$INTERVAL" -v step="$step" 'BEGIN {
+            n = int(interval / step + 0.999)
+            if (n < 1) n = 1
+            print n
+        }')
+    fi
+
+    for ((poll = 0; poll < polls; poll++)); do
+        key=''
+        if IFS= read -rsn1 -t "$step" key && [[ -n $key ]] && apply_hotkey "$key"; then
+            skip_ping=1
+            return
+        fi
+    done
 }
 
 # Indent-0 section headers occupy the first grid row by themselves so a
@@ -584,6 +647,10 @@ build_page_starts() {
 if [[ -t 1 && ${TERM:-dumb} != dumb ]]; then
     interactive_output=1
     printf '\033[?1049h\033[?25l\033[2J\033[H'
+fi
+if ((interactive_output)) && [[ -t 0 ]]; then
+    saved_stty=$(stty -g 2>/dev/null || true)
+    [[ -n $saved_stty ]] && stty -echo -icanon min 1 time 0 2>/dev/null || true
 fi
 
 current_page=0
