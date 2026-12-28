@@ -8,12 +8,13 @@ TIMEOUT=1
 DHCPD_CONFIG='/etc/dhcp/dhcpd.conf'
 CONFIG_GLOB='/etc/dhcp/ansible*.conf'
 TITLE='Fluence Host Monitor'
-BUILD=19
+BUILD=20
 show_mac=0
 collapse_down_cores=0
 show_notes=0
 show_leases=1
 # --- fhm revision notes ---
+# 20	Refresh fhm DHCP lease hosts every 5 minutes.
 # 19	Show fhm DHCP lease hosts and a color key.
 # 18	Show fhm-only revision notes with R.
 # 17	Redraw fhm immediately when a hotkey is pressed.
@@ -36,7 +37,7 @@ Usage: fhm [-i seconds] [-t seconds] [-g config-glob] [-m] [-c] [-d]
 Continuously displays the ping status of static hosts defined in dhcpd.conf and
 matching ISC DHCP configuration files. Each host block must contain a
 fixed-address directive. Active hosts from dhcp-lease-list are included when
-that command is available.
+that command is available, and that lease list is read again every 5 minutes.
 
 Options:
   -i seconds      Refresh interval (default: 5)
@@ -230,9 +231,7 @@ fi
 
 declare -A prefix_owner=()
 declare -A prefix_conflict=()
-declare -A seen_address=()
 for index in "${!host_names[@]}"; do
-    seen_address[${host_addresses[index]}]=1
     [[ ${host_names[index]} =~ c([0-9]+)n([0-9]+)r([0-9]+) ]] || continue
     prefix=$(ipv4_prefix "${host_addresses[index]}") || continue
     core="c${BASH_REMATCH[1]}"
@@ -242,32 +241,6 @@ for index in "${!host_names[@]}"; do
         prefix_conflict[$prefix]=1
     fi
 done
-declare -a lease_rows=()
-while IFS=$'\t' read -r name address mac; do
-    [[ -n $address ]] || continue
-    [[ -n ${seen_address[$address]:-} ]] && continue
-    seen_address[$address]=1
-    [[ $name =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && name=$address
-    name=${name//$'\t'/ }
-    name=${name%% }
-    [[ -n $name ]] || name=$address
-    host_names+=("$name")
-    host_addresses+=("$address")
-    host_macs+=("${mac:--}")
-    host_is_lease+=('1')
-    if core=$(core_for_address "$address"); then
-        lease_core=$core
-    else
-        lease_core=Unclassified
-    fi
-    lease_rows+=("$lease_core"$'\t'"$address"$'\t'"$((${#host_names[@]} - 1))")
-done < <(read_leases)
-declare -A core_lease_list=()
-if ((${#lease_rows[@]} > 0)); then
-    while IFS=$'\t' read -r lease_core _ lease_index; do
-        core_lease_list[$lease_core]+="$lease_index "
-    done < <(printf '%s\n' "${lease_rows[@]}" | sort -t $'\t' -k1,1V -k2,2V)
-fi
 
 declare -a display_types=()
 declare -a display_labels=()
@@ -415,10 +388,22 @@ interactive_output=0
 saved_stty=''
 declare -a ping_pids=()
 pings_in_flight=0
+lease_job_pid=''
+lease_job_file=''
 cleanup() {
     if ((${#ping_pids[@]} > 0)); then
         kill "${ping_pids[@]}" 2>/dev/null || true
         wait 2>/dev/null || true
+    fi
+    if [[ -n $lease_job_pid ]]; then
+        kill "$lease_job_pid" 2>/dev/null || true
+        if command -v pkill >/dev/null 2>&1; then
+            pkill -P "$lease_job_pid" 2>/dev/null || true
+        fi
+        wait "$lease_job_pid" 2>/dev/null || true
+    fi
+    if [[ -n $lease_job_file ]]; then
+        rm -f -- "$lease_job_file" "$lease_job_file.partial" "$lease_job_file.done"
     fi
     rm -rf -- "$result_dir"
     if [[ -n $saved_stty ]]; then
@@ -491,7 +476,116 @@ collect_pings() {
     pings_in_flight=0
 }
 
+# Lease hosts are appended after static hosts and core switches so a refresh
+# can drop and reload only indexes >= base_host_count. FHM_LEASE_REFRESH_SECONDS
+# overrides the 5 minute period (tests use a short value).
+base_host_count=${#host_names[@]}
+declare -A core_lease_list=()
+declare -a lease_rows=()
+lease_signature=''
+lease_signature_set=0
+lease_job_started=0
+last_lease_refresh=$SECONDS
+lease_refresh_seconds=${FHM_LEASE_REFRESH_SECONDS:-300}
+[[ $lease_refresh_seconds =~ ^[0-9]+$ ]] || lease_refresh_seconds=300
+
+normalize_and_filter_leases() {
+    local name address mac index
+    local -A seen=()
+    for ((index = 0; index < base_host_count; index++)); do
+        seen[${host_addresses[index]}]=1
+    done
+    while IFS=$'\t' read -r name address mac || [[ -n ${name:-} ]]; do
+        [[ -n ${address:-} ]] || continue
+        [[ -n ${seen[$address]:-} ]] && continue
+        seen[$address]=1
+        [[ $name =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && name=$address
+        name=${name//$'\t'/ }
+        name=${name%% }
+        [[ -n $name ]] || name=$address
+        printf '%s\t%s\t%s\n' "$name" "$address" "${mac:--}"
+    done
+}
+
+append_filtered_leases() {
+    local name address mac lease_core lease_index
+    lease_rows=()
+    core_lease_list=()
+    while IFS=$'\t' read -r name address mac; do
+        [[ -n $address ]] || continue
+        host_names+=("$name")
+        host_addresses+=("$address")
+        host_macs+=("${mac:--}")
+        host_is_lease+=('1')
+        if lease_core=$(core_for_address "$address"); then
+            :
+        else
+            lease_core=Unclassified
+        fi
+        lease_rows+=("$lease_core"$'\t'"$address"$'\t'"$((${#host_names[@]} - 1))")
+        printf 'DOWN\t-\n' >"$result_dir/$((${#host_names[@]} - 1))"
+    done
+    if ((${#lease_rows[@]} > 0)); then
+        while IFS=$'\t' read -r lease_core _ lease_index; do
+            core_lease_list[$lease_core]+="$lease_index "
+        done < <(printf '%s\n' "${lease_rows[@]}" | sort -t $'\t' -k1,1V -k2,2V)
+    fi
+}
+
+drop_lease_hosts() {
+    local index
+    for ((index = base_host_count; index < ${#host_names[@]}; index++)); do
+        rm -f -- "$result_dir/$index" "$result_dir/$index.raw"
+        if [[ -n ${ping_pids[index]:-} ]]; then
+            kill "${ping_pids[index]}" 2>/dev/null || true
+            unset 'ping_pids[index]'
+        fi
+    done
+    host_names=("${host_names[@]:0:base_host_count}")
+    host_addresses=("${host_addresses[@]:0:base_host_count}")
+    host_macs=("${host_macs[@]:0:base_host_count}")
+    host_is_lease=("${host_is_lease[@]:0:base_host_count}")
+}
+
+# Returns 0 when the displayed lease set changed.
+ingest_lease_file() {
+    local snapshot signature
+    snapshot=$(normalize_and_filter_leases <"$1")
+    signature=$snapshot
+    if ((lease_signature_set)) && [[ $signature == "$lease_signature" ]]; then
+        return 1
+    fi
+    drop_lease_hosts
+    if [[ -n $snapshot ]]; then
+        append_filtered_leases <<<"$snapshot"
+    else
+        lease_rows=()
+        core_lease_list=()
+    fi
+    lease_signature=$signature
+    lease_signature_set=1
+    return 0
+}
+
+initial_lease_file=$(mktemp)
+read_leases >"$initial_lease_file" || true
+ingest_lease_file "$initial_lease_file" || true
+rm -f -- "$initial_lease_file"
+last_lease_refresh=$SECONDS
+
 start_pings
+
+if ((${#display_types[@]} > 0)); then
+    octe_types=("${display_types[@]}")
+    octe_labels=("${display_labels[@]}")
+    octe_host_indexes=("${display_host_indexes[@]}")
+    octe_indents=("${display_indents[@]}")
+else
+    octe_types=()
+    octe_labels=()
+    octe_host_indexes=()
+    octe_indents=()
+fi
 
 append_core_leases() {
     local lease_index
@@ -505,9 +599,22 @@ append_core_leases() {
     core_lease_list[$1]=''
 }
 
-previous_core=''
-previous_node=''
-for index in "${display_order[@]}"; do
+build_display() {
+    local index host_indent core node_value rack_value equipment_value node previous_core previous_node
+    if ((${#octe_types[@]} > 0)); then
+        display_types=("${octe_types[@]}")
+        display_labels=("${octe_labels[@]}")
+        display_host_indexes=("${octe_host_indexes[@]}")
+        display_indents=("${octe_indents[@]}")
+    else
+        display_types=()
+        display_labels=()
+        display_host_indexes=()
+        display_indents=()
+    fi
+    previous_core=''
+    previous_node=''
+    for index in "${display_order[@]}"; do
     host_indent=0
     if [[ ${host_names[index]} =~ c([0-9]+)n([0-9]+)r([0-9]+)(e([0-9]+))? ]]; then
         core="c${BASH_REMATCH[1]}"
@@ -593,10 +700,20 @@ if ((${#core_lease_list[@]} > 0)); then
     fi
 fi
 
-full_types=("${display_types[@]}")
-full_labels=("${display_labels[@]}")
-full_host_indexes=("${display_host_indexes[@]}")
-full_indents=("${display_indents[@]}")
+    if ((${#display_types[@]} > 0)); then
+        full_types=("${display_types[@]}")
+        full_labels=("${display_labels[@]}")
+        full_host_indexes=("${display_host_indexes[@]}")
+        full_indents=("${display_indents[@]}")
+    else
+        full_types=()
+        full_labels=()
+        full_host_indexes=()
+        full_indents=()
+    fi
+}
+
+build_display
 
 section_has_only_leases() {
     local i=$1 idx saw_host=0
@@ -898,7 +1015,53 @@ if [[ ${FHM_TEST_PAGE:-} =~ ^[1-9][0-9]*$ ]]; then
     current_page=$((FHM_TEST_PAGE - 1))
 fi
 skip_ping=0
+
+# Re-read dhcp-lease-list in the background so a slow command cannot block a
+# hotkey redraw. Apply the result only when no ping round is in flight.
+poll_lease_refresh() {
+    if [[ -n $lease_job_file && -f $lease_job_file.done ]]; then
+        if [[ -n $lease_job_pid ]]; then
+            wait "$lease_job_pid" 2>/dev/null || true
+            lease_job_pid=''
+        fi
+        if ((pings_in_flight)); then
+            return 0
+        fi
+        if ingest_lease_file "$lease_job_file.done"; then
+            build_display
+        fi
+        rm -f -- "$lease_job_file.done" "$lease_job_file.partial"
+        lease_job_file=''
+        last_lease_refresh=$SECONDS
+        return 0
+    fi
+    if [[ -n $lease_job_pid ]]; then
+        if ((SECONDS - lease_job_started >= 30)); then
+            kill "$lease_job_pid" 2>/dev/null || true
+            if command -v pkill >/dev/null 2>&1; then
+                pkill -P "$lease_job_pid" 2>/dev/null || true
+            fi
+            wait "$lease_job_pid" 2>/dev/null || true
+            lease_job_pid=''
+            rm -f -- "$lease_job_file.partial" "$lease_job_file.done"
+            lease_job_file=''
+            last_lease_refresh=$SECONDS
+        fi
+        return 0
+    fi
+    ((SECONDS - last_lease_refresh >= lease_refresh_seconds)) || return 0
+    lease_job_file=$(mktemp)
+    rm -f -- "$lease_job_file"
+    lease_job_started=$SECONDS
+    (
+        read_leases >"$lease_job_file.partial" || true
+        mv "$lease_job_file.partial" "$lease_job_file.done"
+    ) &
+    lease_job_pid=$!
+}
+
 while true; do
+    poll_lease_refresh
     if ((skip_ping == 0)); then
         ((pings_in_flight)) || start_pings
         collect_pings
@@ -907,10 +1070,23 @@ while true; do
     apply_core_collapse
 
     up_count=0
+    dynamic_count=0
+    static_up_count=0
+    static_down_count=0
     for index in "${!host_names[@]}"; do
+        status=DOWN
         if [[ -f $result_dir/$index ]]; then
             IFS=$'\t' read -r status _ <"$result_dir/$index"
-            [[ $status == UP ]] && up_count=$((up_count + 1))
+        fi
+        if [[ $status == UP ]]; then
+            up_count=$((up_count + 1))
+        fi
+        if ((${host_is_lease[index]:-0})); then
+            dynamic_count=$((dynamic_count + 1))
+        elif [[ $status == UP ]]; then
+            static_up_count=$((static_up_count + 1))
+        else
+            static_down_count=$((static_down_count + 1))
         fi
     done
     host_total=${#host_names[@]}
@@ -1030,7 +1206,8 @@ while true; do
     printf -v heading_short '%s  build %s  UP %d%% (%d/%d)' \
         "$TITLE" "$BUILD" "$up_percent" "$up_count" "$host_total"
     # dynamic / static up / static down, same colors as the host rows.
-    color_key='dynamic  static up  static down'
+    printf -v color_key 'dynamic %d  static up %d  static down %d' \
+        "$dynamic_count" "$static_up_count" "$static_down_count"
     color_key_width=${#color_key}
     heading_width=$((layout_width - color_key_width - 1))
     ((heading_width > 0)) || heading_width=0
@@ -1045,8 +1222,8 @@ while true; do
         printf '%-*s ' "$heading_width" "$heading_text"
     fi
     if ((interactive_output)); then
-        printf '\033[34m%s\033[0m  \033[32m%s\033[0m  \033[31m%s\033[0m' \
-            'dynamic' 'static up' 'static down'
+        printf '\033[34mdynamic %d\033[0m  \033[32mstatic up %d\033[0m  \033[31mstatic down %d\033[0m' \
+            "$dynamic_count" "$static_up_count" "$static_down_count"
     else
         printf '%s' "$color_key"
     fi
@@ -1096,7 +1273,11 @@ while true; do
             index=${display_host_indexes[entry_index]}
             printf -v indentation '%*s' "${display_indents[entry_index]}" ''
             host_display="${indentation}${host_names[index]}"
-            IFS=$'\t' read -r status latency <"$result_dir/$index"
+            status=DOWN
+            latency=-
+            if [[ -f $result_dir/$index ]]; then
+                IFS=$'\t' read -r status latency <"$result_dir/$index"
+            fi
             latency_text=$latency
             [[ $latency == - ]] || latency_text="${latency}ms"
             if ((show_mac)); then
@@ -1126,7 +1307,7 @@ while true; do
         printf '\n'
     done
 
-    printf -v footer '%ss | Hosts: %d | Page: %d/%d | L/R | M mac | C fold | D dhcp | R notes | Q quit' \
+    printf -v footer '%ss | Hosts: %d | Page: %d/%d | M mac | C fold | D dynamic | R notes | Q quit' \
         "$INTERVAL" "${#host_names[@]}" "$((current_page + 1))" "$page_count"
     printf '\n%.*s' "$layout_width" "$footer"
     if ((interactive_output)); then

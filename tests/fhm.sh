@@ -662,7 +662,7 @@ done
 kill "$MONITOR_PID" 2>/dev/null || true
 wait "$MONITOR_PID" 2>/dev/null || true
 MONITOR_PID=''
-if ! grep -qF 'laptop' "$TEMP_DIR/lease.out" || ! grep -qF 'D dhcp' "$TEMP_DIR/lease.out"; then
+if ! grep -qF 'laptop' "$TEMP_DIR/lease.out" || ! grep -qF 'D dynamic' "$TEMP_DIR/lease.out"; then
     printf 'lease hosts were not shown\n' >&2
     cat "$TEMP_DIR/lease.out" "$TEMP_DIR/lease.err" >&2
     exit 1
@@ -685,6 +685,11 @@ stranger_line=$(grep -nF 'stranger' "$TEMP_DIR/lease.out" | head -n 1 | cut -d: 
 ((c1_line < pcs_line && pcs_line < early_line && early_line < parsed_line && parsed_line < laptop_line))
 ((laptop_line < c1_host_line && c1_host_line < c2_line && c2_line < meter_line))
 ((meter_line < c3_line && c3_line < only_line && only_line < unclassified_line && unclassified_line < stranger_line))
+if ! grep -qF 'dynamic 6  static up 7  static down 0' "$TEMP_DIR/lease.out"; then
+    printf 'lease color key counts were wrong\n' >&2
+    grep -F 'dynamic ' "$TEMP_DIR/lease.out" | head -n 1 >&2
+    exit 1
+fi
 if grep -qF 'duplicate' "$TEMP_DIR/lease.out"; then
     printf 'lease duplicated a static IP\n' >&2
     exit 1
@@ -763,7 +768,7 @@ try:
                 sent_at = time.time()
                 buf = b""
             continue
-        if b"c1n1r1e1" in buf and b"D dhcp" in buf and b"laptop" not in buf:
+        if b"c1n1r1e1" in buf and b"D dynamic" in buf and b"laptop" not in buf:
             elapsed = time.time() - sent_at
             if elapsed > 1.5:
                 sys.stderr.write("lease hide waited %.2fs\n" % elapsed)
@@ -782,6 +787,73 @@ finally:
 PY
     printf 'fhm dhcp lease key passed\n'
 fi
+
+cat >"$TEMP_DIR/lease-source.txt" <<'EOF'
+MAC                IP              hostname       valid until         manufacturer
+===============================================================================================
+aa:bb:cc:dd:ee:02  10.1.1.50       laptop         2026-12-27 00:00:00 Test
+EOF
+cat >"$TEMP_DIR/lease-bin/dhcp-lease-list" <<EOF
+#!/usr/bin/env bash
+cat "$TEMP_DIR/lease-source.txt"
+EOF
+chmod +x "$TEMP_DIR/lease-bin/dhcp-lease-list"
+FHM_LEASE_REFRESH_SECONDS=0 PATH="$TEMP_DIR/lease-bin:$TEMP_DIR/bin:$PATH" "$ROOT_DIR/bin/fhm" \
+    -i 1 -g "$TEMP_DIR/lease.conf" >"$TEMP_DIR/lease-refresh.out" 2>"$TEMP_DIR/lease-refresh.err" &
+MONITOR_PID=$!
+for _ in {1..50}; do
+    if grep -qF 'laptop' "$TEMP_DIR/lease-refresh.out"; then
+        break
+    fi
+    sleep 0.1
+done
+if ! grep -qF 'laptop' "$TEMP_DIR/lease-refresh.out"; then
+    printf 'lease refresh did not show the initial host\n' >&2
+    cat "$TEMP_DIR/lease-refresh.out" "$TEMP_DIR/lease-refresh.err" >&2
+    exit 1
+fi
+cat >"$TEMP_DIR/lease-source.txt" <<'EOF'
+MAC                IP              hostname       valid until         manufacturer
+===============================================================================================
+aa:bb:cc:dd:ee:08  10.1.1.60       freshhost      2026-12-27 00:00:00 Test
+EOF
+refreshed=0
+for _ in {1..80}; do
+    if grep -qF 'freshhost' "$TEMP_DIR/lease-refresh.out"; then
+        refreshed=1
+        break
+    fi
+    sleep 0.2
+done
+kill "$MONITOR_PID" 2>/dev/null || true
+wait "$MONITOR_PID" 2>/dev/null || true
+MONITOR_PID=''
+if ((refreshed == 0)); then
+    printf 'lease hosts were not refreshed\n' >&2
+    cat "$TEMP_DIR/lease-refresh.out" "$TEMP_DIR/lease-refresh.err" >&2
+    exit 1
+fi
+last_snapshot=$(awk '
+    index($0, "Fluence Host Monitor") { buf = $0; next }
+    { buf = buf ORS $0 }
+    END { printf "%s", buf }
+' "$TEMP_DIR/lease-refresh.out")
+if ! grep -qF 'freshhost' <<<"$last_snapshot" || grep -qF 'laptop' <<<"$last_snapshot"; then
+    printf 'refreshed lease list did not replace the previous hosts\n' >&2
+    printf '%s\n' "$last_snapshot" >&2
+    exit 1
+fi
+if ! grep -qF 'dynamic 1  static up 7  static down 0' <<<"$last_snapshot"; then
+    printf 'refreshed lease counts were wrong\n' >&2
+    printf '%s\n' "$last_snapshot" >&2
+    exit 1
+fi
+pcs_line=$(grep -nF 'c1-core-pcs' <<<"$last_snapshot" | head -n 1 | cut -d: -f1)
+fresh_line=$(grep -nF 'freshhost' <<<"$last_snapshot" | head -n 1 | cut -d: -f1)
+c1_host_line=$(grep -nE 'c1n1r1e1[[:space:]]' <<<"$last_snapshot" | head -n 1 | cut -d: -f1)
+[[ -n $pcs_line && -n $fresh_line && -n $c1_host_line ]]
+((pcs_line < fresh_line && fresh_line < c1_host_line))
+printf 'fhm dhcp lease refresh passed\n'
 
 note_repo=$TEMP_DIR/note-repo
 mkdir -p "$note_repo/bin" "$note_repo/lib/bash" "$note_repo/.githooks"
