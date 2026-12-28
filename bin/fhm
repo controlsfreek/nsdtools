@@ -8,11 +8,13 @@ TIMEOUT=1
 DHCPD_CONFIG='/etc/dhcp/dhcpd.conf'
 CONFIG_GLOB='/etc/dhcp/ansible*.conf'
 TITLE='Fluence Host Monitor'
-BUILD=18
+BUILD=19
 show_mac=0
 collapse_down_cores=0
 show_notes=0
+show_leases=1
 # --- fhm revision notes ---
+# 19	Show fhm DHCP lease hosts and a color key.
 # 18	Show fhm-only revision notes with R.
 # 17	Redraw fhm immediately when a hotkey is pressed.
 # 13	Add fhm core PCS hosts and Q to quit.
@@ -29,19 +31,21 @@ show_notes=0
 
 usage() {
     cat <<'EOF'
-Usage: fhm [-i seconds] [-t seconds] [-g config-glob] [-m] [-c]
+Usage: fhm [-i seconds] [-t seconds] [-g config-glob] [-m] [-c] [-d]
 
 Continuously displays the ping status of static hosts defined in dhcpd.conf and
 matching ISC DHCP configuration files. Each host block must contain a
-fixed-address directive.
+fixed-address directive. Active hosts from dhcp-lease-list are included when
+that command is available.
 
 Options:
   -i seconds      Refresh interval (default: 5)
   -t seconds      Timeout for each ping (default: 1)
-    -g config-glob  Additional DHCP configuration file glob
+  -g config-glob  Additional DHCP configuration file glob
                   (default: /etc/dhcp/ansible*.conf)
   -m              Show MAC addresses next to IP addresses (toggle with M)
   -c              Collapse cores whose core switch is not pingable (toggle with C)
+  -d              Start with DHCP lease hosts hidden (toggle with D)
   -h              Show this help
 EOF
 }
@@ -50,13 +54,14 @@ is_positive_number() {
     [[ $1 =~ ^[0-9]+([.][0-9]+)?$ ]] && awk -v value="$1" 'BEGIN { exit !(value > 0) }'
 }
 
-while getopts ':i:t:g:mch' option; do
+while getopts ':i:t:g:mcdh' option; do
     case "$option" in
         i) INTERVAL=$OPTARG ;;
         t) TIMEOUT=$OPTARG ;;
         g) CONFIG_GLOB=$OPTARG ;;
         m) show_mac=1 ;;
         c) collapse_down_cores=1 ;;
+        d) show_leases=0 ;;
         h) usage; exit 0 ;;
         :) printf 'Option -%s requires an argument.\n' "$OPTARG" >&2; exit 2 ;;
         \?) printf 'Unknown option: -%s\n' "$OPTARG" >&2; usage >&2; exit 2 ;;
@@ -150,6 +155,49 @@ ipv4_prefix() {
     [[ $1 =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+$ ]] && printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
+# Active leases from dhcp-lease-list. Prints name, IP, and MAC, tab-separated.
+# Accepts the human table and the "MAC ... IP ... HOSTNAME ..." machine lines.
+read_leases() {
+    command -v dhcp-lease-list >/dev/null 2>&1 || return 0
+    dhcp-lease-list 2>/dev/null | awk '
+        { sub(/\r$/, "") }
+        $1 == "MAC" && $3 == "IP" && $4 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {
+            name = ($5 == "HOSTNAME" && $6 != "" ? $6 : $4)
+            if (name == "-" || name == "*") name = $4
+            mac = $2
+            gsub(/[[:space:]]/, "", mac)
+            if (mac == "") mac = "-"
+            print name "\t" $4 "\t" mac
+            next
+        }
+        $1 == "MAC" || $1 ~ /^[=]+$/ { next }
+        $1 ~ /^[0-9A-Fa-f:]{17}$/ && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {
+            name = $3
+            if (name == "" || name == "-" || name == "*") name = $2
+            print name "\t" $2 "\t" $1
+        }
+    '
+}
+
+# Core for a lease address: the unique core that already has a static host on
+# that /24, otherwise 10.(100+N).x.x (core PCS scheme), excluding 10.198.x.x.
+core_for_address() {
+    local ip=$1 prefix second
+    prefix=$(ipv4_prefix "$ip") || return 1
+    if [[ -n ${prefix_owner[$prefix]:-} && -z ${prefix_conflict[$prefix]:-} ]]; then
+        printf '%s\n' "${prefix_owner[$prefix]}"
+        return 0
+    fi
+    if [[ $ip =~ ^10\.([0-9]+)\.[0-9]+\.[0-9]+$ ]]; then
+        second=${BASH_REMATCH[1]}
+        if ((second >= 101 && second <= 199 && second != 198)); then
+            printf 'c%d\n' "$((second - 100))"
+            return 0
+        fi
+    fi
+    return 1
+}
+
 # First three octets of the first local IPv4 address in 10.204.x.x or 10.198.x.x;
 # core switches live on that subnet at .134 (core 1), .135 (core 2), ...
 find_switch_prefix() {
@@ -166,16 +214,59 @@ switch_prefix=$(find_switch_prefix)
 declare -a host_names=()
 declare -a host_addresses=()
 declare -a host_macs=()
+declare -a host_is_lease=()
 while IFS=$'\t' read -r name address mac; do
     [[ -n $name && -n $address ]] || continue
     host_names+=("$name")
     host_addresses+=("$address")
     host_macs+=("${mac:--}")
+    host_is_lease+=('0')
 done < <(read_hosts "${config_files[@]}")
 
 if ((${#host_names[@]} == 0)); then
     printf 'No host blocks with fixed-address directives found in %s\n' "$CONFIG_GLOB" >&2
     exit 1
+fi
+
+declare -A prefix_owner=()
+declare -A prefix_conflict=()
+declare -A seen_address=()
+for index in "${!host_names[@]}"; do
+    seen_address[${host_addresses[index]}]=1
+    [[ ${host_names[index]} =~ c([0-9]+)n([0-9]+)r([0-9]+) ]] || continue
+    prefix=$(ipv4_prefix "${host_addresses[index]}") || continue
+    core="c${BASH_REMATCH[1]}"
+    if [[ -z ${prefix_owner[$prefix]:-} ]]; then
+        prefix_owner[$prefix]=$core
+    elif [[ ${prefix_owner[$prefix]} != "$core" ]]; then
+        prefix_conflict[$prefix]=1
+    fi
+done
+declare -a lease_rows=()
+while IFS=$'\t' read -r name address mac; do
+    [[ -n $address ]] || continue
+    [[ -n ${seen_address[$address]:-} ]] && continue
+    seen_address[$address]=1
+    [[ $name =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && name=$address
+    name=${name//$'\t'/ }
+    name=${name%% }
+    [[ -n $name ]] || name=$address
+    host_names+=("$name")
+    host_addresses+=("$address")
+    host_macs+=("${mac:--}")
+    host_is_lease+=('1')
+    if core=$(core_for_address "$address"); then
+        lease_core=$core
+    else
+        lease_core=Unclassified
+    fi
+    lease_rows+=("$lease_core"$'\t'"$address"$'\t'"$((${#host_names[@]} - 1))")
+done < <(read_leases)
+declare -A core_lease_list=()
+if ((${#lease_rows[@]} > 0)); then
+    while IFS=$'\t' read -r lease_core _ lease_index; do
+        core_lease_list[$lease_core]+="$lease_index "
+    done < <(printf '%s\n' "${lease_rows[@]}" | sort -t $'\t' -k1,1V -k2,2V)
 fi
 
 declare -a display_types=()
@@ -187,6 +278,13 @@ declare -a host_is_ups=()
 declare -a host_is_switch=()
 declare -a host_ups_placed=()
 for index in "${!host_names[@]}"; do
+    if ((host_is_lease[index])); then
+        host_is_octe[index]=0
+        host_is_ups[index]=0
+        host_is_switch[index]=0
+        host_ups_placed[index]=0
+        continue
+    fi
     if is_octe_host "${host_names[index]}"; then
         host_is_octe[index]=1
         host_is_ups[index]=0
@@ -261,7 +359,7 @@ declare -A enclosure_switches=()
 declare -A enclosure_has_controller=()
 declare -a host_enclosure_id=()
 for index in "${!host_names[@]}"; do
-    ((host_is_octe[index] || host_is_ups[index])) && continue
+    ((host_is_lease[index] || host_is_octe[index] || host_is_ups[index])) && continue
     if [[ ${host_names[index]} =~ c([0-9]+)n([0-9]+)r([0-9]+)e([0-9]+) ]]; then
         host_enclosure_id[index]="c${BASH_REMATCH[1]}n${BASH_REMATCH[2]}r${BASH_REMATCH[3]}e${BASH_REMATCH[4]}"
         if ((host_is_switch[index])); then
@@ -273,7 +371,7 @@ for index in "${!host_names[@]}"; do
 done
 declare -a display_order=()
 for index in "${!host_names[@]}"; do
-    ((host_is_octe[index] || host_is_ups[index])) && continue
+    ((host_is_lease[index] || host_is_octe[index] || host_is_ups[index])) && continue
     eid=${host_enclosure_id[index]:-}
     if [[ -n $eid ]] && ((host_is_switch[index])) && [[ -n ${enclosure_has_controller[$eid]:-} ]]; then
         continue
@@ -301,11 +399,13 @@ for index in "${display_order[@]}"; do
             host_names+=("${core}-core-switch")
             host_addresses+=("$switch_prefix.$((133 + core_position))")
             host_macs+=('-')
+            host_is_lease+=('0')
             core_switch_index[$core]=$((${#host_names[@]} - 1))
         fi
         host_names+=("${core}-core-pcs")
         host_addresses+=("10.$((100 + 10#$core_number)).8.151")
         host_macs+=('-')
+        host_is_lease+=('0')
         core_pcs_index[$core]=$((${#host_names[@]} - 1))
     fi
 done
@@ -393,6 +493,18 @@ collect_pings() {
 
 start_pings
 
+append_core_leases() {
+    local lease_index
+    [[ -n ${core_lease_list[$1]:-} ]] || return 0
+    for lease_index in ${core_lease_list[$1]}; do
+        display_types+=('host')
+        display_labels+=('')
+        display_host_indexes+=("$lease_index")
+        display_indents+=('1')
+    done
+    core_lease_list[$1]=''
+}
+
 previous_core=''
 previous_node=''
 for index in "${display_order[@]}"; do
@@ -422,6 +534,7 @@ for index in "${display_order[@]}"; do
                 display_host_indexes+=("${core_pcs_index[$core]}")
                 display_indents+=('1')
             fi
+            append_core_leases "$core"
         fi
         host_indent=1
         if [[ ! $node_value =~ ^0+$ ]]; then
@@ -452,6 +565,7 @@ for index in "${display_order[@]}"; do
             display_indents+=('0')
             previous_core='Unclassified'
             previous_node=''
+            append_core_leases Unclassified
         fi
         host_indent=1
     fi
@@ -460,11 +574,43 @@ for index in "${display_order[@]}"; do
     display_host_indexes+=("$index")
     display_indents+=("$host_indent")
 done
+if ((${#core_lease_list[@]} > 0)); then
+    while IFS= read -r core; do
+        [[ -n ${core_lease_list[$core]:-} ]] || continue
+        [[ $core == Unclassified ]] && continue
+        display_types+=('header')
+        display_labels+=("[$core]")
+        display_host_indexes+=('-1')
+        display_indents+=('0')
+        append_core_leases "$core"
+    done < <(printf '%s\n' "${!core_lease_list[@]}" | sort -V)
+    if [[ -n ${core_lease_list[Unclassified]:-} ]]; then
+        display_types+=('header')
+        display_labels+=('[Unclassified]')
+        display_host_indexes+=('-1')
+        display_indents+=('0')
+        append_core_leases Unclassified
+    fi
+fi
 
 full_types=("${display_types[@]}")
 full_labels=("${display_labels[@]}")
 full_host_indexes=("${display_host_indexes[@]}")
 full_indents=("${display_indents[@]}")
+
+section_has_only_leases() {
+    local i=$1 idx saw_host=0
+    for ((i++; i < ${#full_types[@]}; i++)); do
+        if [[ ${full_types[i]} == header && ${full_indents[i]} == 0 ]]; then
+            break
+        fi
+        [[ ${full_types[i]} == host ]] || continue
+        saw_host=1
+        idx=${full_host_indexes[i]}
+        ((${host_is_lease[idx]:-0})) || return 1
+    done
+    ((saw_host))
+}
 
 apply_core_collapse() {
     local i current_core idx status
@@ -493,6 +639,15 @@ apply_core_collapse() {
                 current_core=${BASH_REMATCH[1]}
             else
                 current_core=''
+            fi
+            if ((show_leases == 0)) && section_has_only_leases "$i"; then
+                continue
+            fi
+        fi
+        if ((show_leases == 0)) && [[ ${full_types[i]} == host ]]; then
+            idx=${full_host_indexes[i]}
+            if ((${host_is_lease[idx]:-0})); then
+                continue
             fi
         fi
         if ((collapse_down_cores)) && [[ -n $current_core && -n ${collapsed_cores[$current_core]:-} ]]; then
@@ -586,6 +741,10 @@ apply_hotkey() {
             ;;
         c|C)
             collapse_down_cores=$((1 - collapse_down_cores))
+            return 0
+            ;;
+        d|D)
+            show_leases=$((1 - show_leases))
             return 0
             ;;
         r|R)
@@ -868,7 +1027,30 @@ while true; do
 
     printf -v heading '%s  build %s  %(%Y-%m-%d %H:%M:%S)T  |  UP %d%% (%d/%d)' \
         "$TITLE" "$BUILD" -1 "$up_percent" "$up_count" "$host_total"
-    printf '%.*s\n\n' "$layout_width" "$heading"
+    printf -v heading_short '%s  build %s  UP %d%% (%d/%d)' \
+        "$TITLE" "$BUILD" "$up_percent" "$up_count" "$host_total"
+    # dynamic / static up / static down, same colors as the host rows.
+    color_key='dynamic  static up  static down'
+    color_key_width=${#color_key}
+    heading_width=$((layout_width - color_key_width - 1))
+    ((heading_width > 0)) || heading_width=0
+    if ((heading_width > 0 && ${#heading} <= heading_width)); then
+        heading_text=$heading
+    elif ((heading_width > 0 && ${#heading_short} <= heading_width)); then
+        heading_text=$heading_short
+    else
+        heading_text=${heading_short:0:heading_width}
+    fi
+    if ((heading_width > 0)); then
+        printf '%-*s ' "$heading_width" "$heading_text"
+    fi
+    if ((interactive_output)); then
+        printf '\033[34m%s\033[0m  \033[32m%s\033[0m  \033[31m%s\033[0m' \
+            'dynamic' 'static up' 'static down'
+    else
+        printf '%s' "$color_key"
+    fi
+    printf '\n\n'
 
     if ((show_notes)); then
         draw_revision_notes
@@ -923,7 +1105,9 @@ while true; do
                 details="${host_addresses[index]}  $latency_text"
             fi
 
-            if ((interactive_output)) && [[ $status == UP ]]; then
+            if ((interactive_output)) && ((${host_is_lease[index]:-0})); then
+                printf '\033[34m%-*.*s\033[0m' "$host_width" "$host_width" "$host_display"
+            elif ((interactive_output)) && [[ $status == UP ]]; then
                 printf '\033[32m%-*.*s\033[0m' "$host_width" "$host_width" "$host_display"
             elif ((interactive_output)); then
                 printf '\033[31m%-*.*s\033[0m' "$host_width" "$host_width" "$host_display"
@@ -932,13 +1116,17 @@ while true; do
             fi
             printf '%*s' "$separator_width" ''
             if ((detail_width > 0)); then
-                printf '%-*.*s' "$detail_width" "$detail_width" "$details"
+                if ((interactive_output)) && ((${host_is_lease[index]:-0})); then
+                    printf '\033[34m%-*.*s\033[0m' "$detail_width" "$detail_width" "$details"
+                else
+                    printf '%-*.*s' "$detail_width" "$detail_width" "$details"
+                fi
             fi
         done
         printf '\n'
     done
 
-    printf -v footer 'Refresh: %ss | Hosts: %d | Page: %d/%d | L/R | M MAC | C fold | R notes | Q quit' \
+    printf -v footer '%ss | Hosts: %d | Page: %d/%d | L/R | M mac | C fold | D dhcp | R notes | Q quit' \
         "$INTERVAL" "${#host_names[@]}" "$((current_page + 1))" "$page_count"
     printf '\n%.*s' "$layout_width" "$footer"
     if ((interactive_output)); then

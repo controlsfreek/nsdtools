@@ -26,6 +26,11 @@ printf '1: lo    inet 127.0.0.1/8 scope host lo\n'
 printf '2: eth0    inet 10.204.7.20/24 brd 10.204.7.255 scope global eth0\n'
 EOF
 chmod +x "$TEMP_DIR/bin/ip"
+cat >"$TEMP_DIR/bin/dhcp-lease-list" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$TEMP_DIR/bin/dhcp-lease-list"
 
 missing_status=0
 PATH="$TEMP_DIR/bin:$PATH" "$ROOT_DIR/bin/fhm" \
@@ -76,6 +81,7 @@ commit_count=$(git -C "$ROOT_DIR" rev-list --count HEAD)
 [[ $expected_build -eq $((commit_count + 1)) ]]
 [[ $header_line == 'Fluence Host Monitor'* ]]
 [[ $header_line == *'build '"$expected_build"* ]]
+[[ $header_line == *'dynamic'*'static up'*'static down'* ]]
 if ! grep -qF 'Q quit' "$TEMP_DIR/output"; then
     printf 'footer missing Q quit hint\n' >&2
     cat "$TEMP_DIR/output" >&2
@@ -622,6 +628,160 @@ if "$ROOT_DIR/lib/bash/stamp_fhm_revision.sh" --relevant \
     exit 1
 fi
 printf 'fhm revision relevance passed\n'
+
+mkdir -p "$TEMP_DIR/lease-bin"
+cat >"$TEMP_DIR/lease-bin/dhcp-lease-list" <<'EOF'
+#!/usr/bin/env bash
+cat <<'OUT'
+MAC                IP              hostname       valid until         manufacturer
+===============================================================================================
+aa:bb:cc:dd:ee:01  10.1.1.9        early          2026-12-27 00:00:00 Test
+aa:bb:cc:dd:ee:02  10.1.1.50       laptop         2026-12-27 00:00:00 Test
+aa:bb:cc:dd:ee:03  10.1.1.2        duplicate      2026-12-27 00:00:00 Test
+aa:bb:cc:dd:ee:04  10.102.4.8      meter          2026-12-27 00:00:00 Test
+aa:bb:cc:dd:ee:05  10.103.1.5      onlycore       2026-12-27 00:00:00 Test
+aa:bb:cc:dd:ee:06  10.9.9.40       stranger       2026-12-27 00:00:00 Test
+MAC aa:bb:cc:dd:ee:07 IP 10.1.1.40 HOSTNAME parsed BEGIN 2026-12-27 00:00:00 END 2026-12-27 01:00:00 MANUFACTURER Test
+OUT
+EOF
+chmod +x "$TEMP_DIR/lease-bin/dhcp-lease-list"
+cat >"$TEMP_DIR/lease.conf" <<'EOF'
+host c1n1r1e1 { hardware ethernet aa:bb:cc:dd:ee:ff; fixed-address 10.1.1.2; }
+host c2n1r1e1 { fixed-address 10.2.2.2; }
+host A_OCTE001 { fixed-address 10.8.8.1; }
+EOF
+PATH="$TEMP_DIR/lease-bin:$TEMP_DIR/bin:$PATH" "$ROOT_DIR/bin/fhm" \
+    -i 30 -g "$TEMP_DIR/lease.conf" >"$TEMP_DIR/lease.out" 2>"$TEMP_DIR/lease.err" &
+MONITOR_PID=$!
+for _ in {1..50}; do
+    if grep -qF 'laptop' "$TEMP_DIR/lease.out" && grep -qF 'onlycore' "$TEMP_DIR/lease.out"; then
+        break
+    fi
+    sleep 0.1
+done
+kill "$MONITOR_PID" 2>/dev/null || true
+wait "$MONITOR_PID" 2>/dev/null || true
+MONITOR_PID=''
+if ! grep -qF 'laptop' "$TEMP_DIR/lease.out" || ! grep -qF 'D dhcp' "$TEMP_DIR/lease.out"; then
+    printf 'lease hosts were not shown\n' >&2
+    cat "$TEMP_DIR/lease.out" "$TEMP_DIR/lease.err" >&2
+    exit 1
+fi
+early_line=$(grep -nF 'early' "$TEMP_DIR/lease.out" | head -n 1 | cut -d: -f1)
+parsed_line=$(grep -nF 'parsed' "$TEMP_DIR/lease.out" | head -n 1 | cut -d: -f1)
+laptop_line=$(grep -nF 'laptop' "$TEMP_DIR/lease.out" | head -n 1 | cut -d: -f1)
+c1_line=$(grep -nF '[c1]' "$TEMP_DIR/lease.out" | head -n 1 | cut -d: -f1)
+pcs_line=$(grep -nF 'c1-core-pcs' "$TEMP_DIR/lease.out" | head -n 1 | cut -d: -f1)
+c1_host_line=$(grep -nE 'c1n1r1e1[[:space:]]' "$TEMP_DIR/lease.out" | head -n 1 | cut -d: -f1)
+c2_line=$(grep -nF '[c2]' "$TEMP_DIR/lease.out" | head -n 1 | cut -d: -f1)
+meter_line=$(grep -nF 'meter' "$TEMP_DIR/lease.out" | head -n 1 | cut -d: -f1)
+c3_line=$(grep -nF '[c3]' "$TEMP_DIR/lease.out" | head -n 1 | cut -d: -f1)
+only_line=$(grep -nF 'onlycore' "$TEMP_DIR/lease.out" | head -n 1 | cut -d: -f1)
+unclassified_line=$(grep -nF '[Unclassified]' "$TEMP_DIR/lease.out" | head -n 1 | cut -d: -f1)
+stranger_line=$(grep -nF 'stranger' "$TEMP_DIR/lease.out" | head -n 1 | cut -d: -f1)
+[[ -n $early_line && -n $parsed_line && -n $laptop_line && -n $c1_line && -n $pcs_line ]]
+[[ -n $c1_host_line && -n $c2_line && -n $meter_line && -n $c3_line && -n $only_line ]]
+[[ -n $unclassified_line && -n $stranger_line ]]
+((c1_line < pcs_line && pcs_line < early_line && early_line < parsed_line && parsed_line < laptop_line))
+((laptop_line < c1_host_line && c1_host_line < c2_line && c2_line < meter_line))
+((meter_line < c3_line && c3_line < only_line && only_line < unclassified_line && unclassified_line < stranger_line))
+if grep -qF 'duplicate' "$TEMP_DIR/lease.out"; then
+    printf 'lease duplicated a static IP\n' >&2
+    exit 1
+fi
+c1_host_count=$(grep -cE 'c1n1r1e1[[:space:]]' "$TEMP_DIR/lease.out")
+[[ $c1_host_count -eq 1 ]]
+PATH="$TEMP_DIR/lease-bin:$TEMP_DIR/bin:$PATH" "$ROOT_DIR/bin/fhm" \
+    -d -i 30 -g "$TEMP_DIR/lease.conf" >"$TEMP_DIR/lease-hidden.out" 2>"$TEMP_DIR/lease-hidden.err" &
+MONITOR_PID=$!
+for _ in {1..50}; do
+    if grep -qF 'c1n1r1e1' "$TEMP_DIR/lease-hidden.out"; then
+        break
+    fi
+    sleep 0.1
+done
+kill "$MONITOR_PID" 2>/dev/null || true
+wait "$MONITOR_PID" 2>/dev/null || true
+MONITOR_PID=''
+if grep -qF 'laptop' "$TEMP_DIR/lease-hidden.out" || grep -qF 'onlycore' "$TEMP_DIR/lease-hidden.out" ||
+    grep -qF '[c3]' "$TEMP_DIR/lease-hidden.out" || grep -qF 'stranger' "$TEMP_DIR/lease-hidden.out"; then
+    printf 'hidden lease hosts were still shown\n' >&2
+    cat "$TEMP_DIR/lease-hidden.out" >&2
+    exit 1
+fi
+if ! grep -qF 'c1n1r1e1' "$TEMP_DIR/lease-hidden.out" || ! grep -qF 'c2n1r1e1' "$TEMP_DIR/lease-hidden.out"; then
+    printf 'hiding lease hosts removed static hosts\n' >&2
+    cat "$TEMP_DIR/lease-hidden.out" >&2
+    exit 1
+fi
+printf 'fhm dhcp lease hosts passed\n'
+
+if ! python3 -c 'import pty, select' >/dev/null 2>&1; then
+    printf 'fhm dhcp lease key skipped (no pty)\n'
+else
+    PATH="$TEMP_DIR/lease-bin:$TEMP_DIR/bin:$PATH" \
+        TERM=xterm \
+        FHM_TEST_ROWS=40 \
+        FHM_TEST_COLS=100 \
+        python3 - "$ROOT_DIR" "$TEMP_DIR/lease.conf" <<'PY'
+import os
+import pty
+import select
+import signal
+import sys
+import time
+
+root, config = sys.argv[1], sys.argv[2]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(os.path.join(root, "bin", "fhm"), ["fhm", "-i", "30", "-g", config])
+
+sent_at = None
+buf = b""
+deadline = time.time() + 12
+try:
+    while time.time() < deadline:
+        ready, _, _ = select.select([fd], [], [], 0.1)
+        if not ready:
+            continue
+        try:
+            chunk = os.read(fd, 8192)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        if sent_at is None:
+            if (
+                b"laptop" in buf
+                and b"\x1b[34mdynamic" in buf
+                and b"\x1b[32mstatic up" in buf
+                and b"\x1b[31mstatic down" in buf
+                and b"c1n1r1e1" in buf
+            ):
+                os.write(fd, b"d")
+                sent_at = time.time()
+                buf = b""
+            continue
+        if b"c1n1r1e1" in buf and b"D dhcp" in buf and b"laptop" not in buf:
+            elapsed = time.time() - sent_at
+            if elapsed > 1.5:
+                sys.stderr.write("lease hide waited %.2fs\n" % elapsed)
+                sys.exit(1)
+            sys.exit(0)
+    sys.stderr.write("timed out waiting to hide lease hosts\n")
+    sys.stderr.buffer.write(buf[-2000:])
+    sys.stderr.write("\n")
+    sys.exit(1)
+finally:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+    os.waitpid(pid, 0)
+PY
+    printf 'fhm dhcp lease key passed\n'
+fi
 
 note_repo=$TEMP_DIR/note-repo
 mkdir -p "$note_repo/bin" "$note_repo/lib/bash" "$note_repo/.githooks"
