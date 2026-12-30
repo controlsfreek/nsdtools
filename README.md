@@ -1,18 +1,6 @@
 # nsdtools
 
-Tools for site and inverter work.
-
-## ECE revisions
-
-`bin/ece-revs.sh` reads enclosure host names from `/etc/dhcp/ansible-enclosure.conf`, keeps hosts that include an enclosure (`e`) field, skips names containing `sw` (switches), sorts them by cluster (`c`), node (`n`), then enclosure (`e`), and SSHes as `root`/`root` to each host's DHCP `fixed-address` IP (30s connect timeout). It lists every host immediately; the rightmost column shows `waiting`, `connecting` (ASCII spinner), `reading`, then the `enclosure-control-engine` version from `apt list --installed`. The table updates in place without scrolling. If the list is taller than the terminal, it uses multiple columns so every host fits on screen, without truncating HOST, IP, or status. SSH queries run in parallel (default 16) and rows stay in c/n/e order.
-
-```bash
-./bin/ece-revs.sh
-./bin/ece-revs.sh --jobs 16
-./bin/ece-revs.sh --conf /etc/dhcp/ansible-enclosure.conf
-```
-
-Needs `ssh` and `sshpass`.
+Host monitor and OPC UA whitelist generator.
 
 ## fhm
 
@@ -37,29 +25,6 @@ On a TTY it uses the alternate screen, colors static UP hosts green and static D
 
 Needs `ping` and `awk`. `dhcp-lease-list` is optional.
 
-## enclosure-mfr-report
-
-`bin/enclosure-mfr-report` collects enclosure manufacturing `*.log` files, then writes statistical and corrective-action reports.
-
-- **SSH:** `--host` prompts on a TTY for username (if omitted) and password. The password is not stored, not logged, and cannot be passed as a flag.
-- **Offline:** `--from-dir` or `--from-package` skips SSH (used by tests and re-analysis).
-- Remote default root: `/opt/fos_deployment/logs/enclosure`. Files are renamed `cCCC_nNNN_rRR_eEE_<basename>` from path tokens. Paths without an `e` token are skipped (`skipped:no-e` in the manifest).
-
-```bash
-./bin/enclosure-mfr-report --host 10.0.0.10 --user operator
-./bin/enclosure-mfr-report --from-dir tests/fixtures/enclosure_logs --out-dir /tmp/mfr-out
-./bin/enclosure-mfr-report --from-package ./package.tar.gz --out-dir ./out --keep-package
-```
-
-Outputs in `--out-dir` (default `./var/enclosure-mfr-report/<timestamp>/`): `package/`, `manifest.txt`, `deviations.csv`, `stats-report.md`, `corrective-action-report.md`, `unparsed.txt`.
-
-Requires `python3` and `tar`. SSH mode also needs `ssh` and `sshpass`. Type the password in your own terminal; do not put it in chat, argv, or files.
-
-```bash
-bash tests/enclosure_mfr_collect.sh
-python3 -m pytest tests/python -q
-```
-
 ## fowg (Fluence OPC Generator)
 
 `bin/fowg` is a self-contained bash script that builds a Site OPC UA whitelist from Fluence DeviceTemplate catalog JSON. Default output is `$HOME/OPCUAwhitelist.json`. When run with sudo (root), it writes to `/opt/fluence/docker-compose/device_catalog/catalog/v0.1.0/SiteOPCUAConfigurations/OPCUAwhitelist-DD-MMM-YY.json` (for example `OPCUAwhitelist-11-Dec-26.json`). The script prints the output path when it finishes. `--out` overrides the default.
@@ -81,45 +46,4 @@ Requires `bash`, `awk`, `grep`, and `sed` (no Python). SSH mode also needs `ssh`
 
 ```bash
 bash tests/fowg.sh
-```
-
-
-## fos-tui
-
-`bin/fos-tui` is a **read-only** terminal HMI for Fluence OS Sparkplug B traffic. Pure bash (no Python, no `paho-mqtt`). MQTT 3.1.1 over `/dev/tcp`, subscribe-only (no PUBLISH, no last will, no `NCMD`/`DCMD`, no primary host).
-
-It lists MQTT edge nodes as they publish. `↑` `↓` / `j` `k` move, `Enter` opens the HMI for that node type, `Esc` returns to the list, `q` quits.
-
-- **DAC / PCS** (`DAC` in the node name, or a metric containing `inverter01`): EPC M10 inverter screen
-- **Core SDU** (`A_C001_SDU` — core token, no node token): CoreSDU heartbeat (`Core_hb`)
-- **Node SDU** (`A_C001_N001_SDU` — core and node tokens): NodeSDU screen
-- **other**: structure + last seen (no type-specific panel yet)
-
-Sparkplug node names encode site structure (`_` tokens):
-
-- leading letter — array (for example `A`)
-- `C` + number — Core
-- `N` + number — Node
-- `SDU` — Software Dispatch Unit
-- `DAC` + number — power conversion system (PCS / inverter)
-
-Examples: `A_C001_N001_SDU`, `A_C001_N001_DAC01`, `A_C001_SDU`, `A_SDU`.
-
-```bash
-./bin/fos-tui --demo
-./bin/fos-tui
-./bin/fos-tui --host 10.0.0.3 --port 1883
-./bin/fos-tui --host 10.0.0.3 --port 1883 --device A_C001_N001_DAC01
-```
-
-Optional: `--group`, `--node`, `--username`, `--password`, `--client-id`, `--topic`.
-
-Env: `FOS_TUI_MQTT_HOST`, `FOS_TUI_MQTT_PORT`, `FOS_TUI_MQTT_USERNAME`, `FOS_TUI_MQTT_PASSWORD`, `FOS_TUI_MQTT_CLIENT_ID`, `FOS_TUI_SPARKPLUG_GROUP`, `FOS_TUI_SPARKPLUG_NODE`, `FOS_TUI_SPARKPLUG_DEVICE`. Legacy `M10_*` / `CORE_SDU_*` names still work.
-
-`bin/epc-m10-hmi` and `bin/core-sdu-hmi` exec `fos-tui`. Default topic `spBv1.0/#`. Tags stale after 60s.
-
-Subscribe-only inventory dump:
-
-```bash
-./tests/list_edge_nodes.sh 127.0.0.1 1883 20
 ```
