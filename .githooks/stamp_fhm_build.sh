@@ -3,7 +3,7 @@
 # (the number after the next commit). Prints the build number.
 set -euo pipefail
 
-ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 FHM=$ROOT_DIR/bin/fhm
 count=$(git -C "$ROOT_DIR" rev-list --count HEAD)
 build=$((count + 1))

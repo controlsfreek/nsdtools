@@ -22,7 +22,7 @@ while IFS= read -r path; do
     [[ -n $path ]] && staged_names+=("$path")
 done < <(git diff --cached --name-only)
 
-if "$root/lib/bash/stamp_fhm_revision.sh" --relevant "$subject" "$diff_file" ${staged_names[@]+"${staged_names[@]}"}; then
-    "$root/lib/bash/stamp_fhm_revision.sh" "$root/bin/fhm" "$subject" >/dev/null
+if "$root/.githooks/stamp_fhm_revision.sh" --relevant "$subject" "$diff_file" ${staged_names[@]+"${staged_names[@]}"}; then
+    "$root/.githooks/stamp_fhm_revision.sh" "$root/bin/fhm" "$subject" >/dev/null
     git add -- "$root/bin/fhm"
 fi

@@ -8,12 +8,13 @@ TIMEOUT=1
 DHCPD_CONFIG='/etc/dhcp/dhcpd.conf'
 CONFIG_GLOB='/etc/dhcp/ansible*.conf'
 TITLE='Fluence Host Monitor'
-BUILD=21
+BUILD=22
 show_mac=0
 collapse_down_cores=0
 show_notes=0
 show_leases=1
 # --- fhm revision notes ---
+# 22	Remove the lib and tests folders from main.
 # 20	Refresh fhm DHCP lease hosts every 5 minutes.
 # 19	Show fhm DHCP lease hosts and a color key.
 # 18	Show fhm-only revision notes with R.

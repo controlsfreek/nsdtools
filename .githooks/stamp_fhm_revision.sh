@@ -8,7 +8,7 @@
 #     Exit 0 only when the commit changes fhm, not when it only bumps BUILD.
 set -euo pipefail
 
-ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 fhm_subject_related() {
     local subject=$1
@@ -17,7 +17,7 @@ fhm_subject_related() {
 
 fhm_path_related() {
     case "$1" in
-        tests/fhm.sh|tests/host_monitor.sh|lib/bash/stamp_fhm_build.sh|lib/bash/stamp_fhm_revision.sh|.githooks/commit-msg|.githooks/pre-commit)
+        .githooks/stamp_fhm_build.sh|.githooks/stamp_fhm_revision.sh|.githooks/commit-msg|.githooks/pre-commit|.githooks/post-commit)
             return 0
             ;;
     esac

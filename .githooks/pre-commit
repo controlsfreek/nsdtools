@@ -3,5 +3,5 @@
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
-"$root/lib/bash/stamp_fhm_build.sh" >/dev/null
+"$root/.githooks/stamp_fhm_build.sh" >/dev/null
 git add "$root/bin/fhm"
